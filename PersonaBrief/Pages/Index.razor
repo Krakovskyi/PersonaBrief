@@ -1,0 +1,168 @@
+@page "/"
+@using PersonaBrief.Models
+@using PersonaBrief.Services.Interfaces
+@inject ISearchService SearchService
+@inject IAutocompleteService AutocompleteService
+@inject ILogger<Index> Logger
+@implements IDisposable
+
+<PageTitle>PersonaBrief</PageTitle>
+
+<div class="container">
+    <div class="header">
+        <h1>PersonaBrief</h1>
+        <p class="subtitle">Find information about any person using web search</p>
+    </div>
+
+    <div class="search-box">
+        <div class="input-wrapper">
+            <input type="text" 
+                   class="search-input"
+                   placeholder="Enter person's name (e.g., Elon Musk)"
+                   value="@searchQuery"
+                   @oninput="OnInputChanged"
+                   @onkeypress="OnKeyPress" />
+            
+            @if (suggestions.Any())
+            {
+                <div class="autocomplete-dropdown">
+                    @foreach (var suggestion in suggestions)
+                    {
+                        <div class="autocomplete-item" @onclick="() => SelectSuggestion(suggestion)">
+                            @suggestion
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+        
+        <button class="search-button" @onclick="OnSearchClick" disabled="@(isLoading || string.IsNullOrWhiteSpace(searchQuery))">
+            @if (isLoading)
+            {
+                <span>Searching...</span>
+            }
+            else
+            {
+                <span>Search</span>
+            }
+        </button>
+    </div>
+
+    @if (isLoading)
+    {
+        <div class="loading">
+            <div class="spinner"></div>
+            <p>Searching web...</p>
+        </div>
+    }
+    else if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <div class="error-message">
+            <strong>Error:</strong> @errorMessage
+        </div>
+    }
+    else if (currentResult != null)
+    {
+        <PersonaBriefCard Brief="@currentResult" FromCache="@isFromCache" />
+    }
+</div>
+
+@code {
+    private string searchQuery = string.Empty;
+    private List<string> suggestions = new();
+    private PersonBrief? currentResult;
+    private bool isLoading = false;
+    private bool isFromCache = false;
+    private string? errorMessage;
+    private System.Threading.Timer? debounceTimer;
+
+    private void OnInputChanged(ChangeEventArgs e)
+    {
+        searchQuery = e.Value?.ToString() ?? string.Empty;
+        
+        debounceTimer?.Dispose();
+        
+        if (string.IsNullOrWhiteSpace(searchQuery) || searchQuery.Length < 2)
+        {
+            suggestions.Clear();
+            StateHasChanged();
+            return;
+        }
+        
+        debounceTimer = new System.Threading.Timer(async _ =>
+        {
+            await InvokeAsync(async () =>
+            {
+                await FetchSuggestionsAsync(searchQuery);
+                StateHasChanged();
+            });
+        }, null, 300, Timeout.Infinite);
+    }
+
+    private async Task FetchSuggestionsAsync(string query)
+    {
+        try
+        {
+            suggestions = await AutocompleteService.GetSuggestionsAsync(query);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error fetching suggestions");
+            suggestions.Clear();
+        }
+    }
+
+    private void SelectSuggestion(string suggestion)
+    {
+        searchQuery = suggestion;
+        suggestions.Clear();
+        StateHasChanged();
+    }
+
+    private async Task OnKeyPress(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(searchQuery))
+        {
+            await OnSearchClick();
+        }
+    }
+
+    private async Task OnSearchClick()
+    {
+        if (string.IsNullOrWhiteSpace(searchQuery))
+            return;
+
+        isLoading = true;
+        errorMessage = null;
+        currentResult = null;
+        suggestions.Clear();
+        StateHasChanged();
+
+        try
+        {
+            Logger.LogInformation("User searching for: {Query}", searchQuery);
+            
+            var (result, fromCache) = await SearchService.SearchAsync(searchQuery);
+            
+            currentResult = result;
+            isFromCache = fromCache;
+            
+            Logger.LogInformation("Search completed. FromCache: {FromCache}", fromCache);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Search failed for: {Query}", searchQuery);
+            errorMessage = "Search failed. Please try again.";
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    public void Dispose()
+    {
+        debounceTimer?.Dispose();
+    }
+}

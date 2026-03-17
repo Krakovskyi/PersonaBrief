@@ -1,0 +1,70 @@
+@using PersonaBrief.Models
+
+<div class="brief-card @(FromCache ? "from-cache" : "")">
+    @if (FromCache)
+    {
+        <div class="cache-badge">
+            From Cache
+        </div>
+    }
+    
+    <div class="brief-header">
+        <h2>@Brief.Name</h2>
+        <div class="brief-meta">
+            <div class="meta-item">
+                <strong>Company:</strong> @Brief.Company
+            </div>
+            <div class="meta-item">
+                <strong>Current Role:</strong> @Brief.CurrentRole
+            </div>
+        </div>
+    </div>
+
+    <div class="brief-section">
+        <h3>5 Key Things</h3>
+        <ol class="key-things-list">
+            @foreach (var thing in Brief.KeyThings)
+            {
+                <li>@thing</li>
+            }
+        </ol>
+    </div>
+
+    @if (Brief.PastRoles.Any())
+    {
+        <div class="brief-section">
+            <h3>Past Roles</h3>
+            <ul class="past-roles-list">
+                @foreach (var role in Brief.PastRoles)
+                {
+                    <li>@role</li>
+                }
+            </ul>
+        </div>
+    }
+
+    @if (Brief.Sources.Any())
+    {
+        <div class="brief-section">
+            <h3>Sources</h3>
+            <ul class="sources-list">
+                @foreach (var source in Brief.Sources)
+                {
+                    <li>
+                        <a href="@source.Url" target="_blank" rel="noopener noreferrer">
+                            @source.Title
+                        </a>
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public PersonBrief Brief { get; set; } = null!;
+
+    [Parameter]
+    public bool FromCache { get; set; }
+}
