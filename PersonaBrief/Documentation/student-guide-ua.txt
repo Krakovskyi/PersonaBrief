@@ -1,0 +1,825 @@
+﻿PersonaBrief - Технічна Документація для Студентів
+==================================================
+Дата: 2024
+Автор: Команда розробки
+
+========================================
+1. ЩО ЦЕ ЗА ПРОЕКТ
+========================================
+
+PersonaBrief - це веб-застосунок для пошуку інформації про людей.
+
+Як працює:
+1. Вводиш ім'я людини
+2. Система шукає в інтернеті через DuckDuckGo
+3. Показує 5 ключових фактів, компанію, роль
+
+Технології:
+- Blazor Server (UI)
+- LiteDB (база даних)
+- DuckDuckGo (пошук)
+- HtmlAgilityPack (парсинг HTML)
+
+Переваги:
+- Працює одразу після F5
+- Не треба API ключі
+- База створюється автоматично
+- Мінімальні налаштування
+
+========================================
+2. АРХІТЕКТУРА
+========================================
+
+2.1 Три Шари
+------------
+
+UI Layer (Інтерфейс):
+- Index.razor - головна сторінка
+- PersonaBriefCard.razor - показує результати
+- Blazor Server + SignalR для зв'язку з сервером
+
+Service Layer (Бізнес-логіка):
+- SearchService - координує пошук
+- CacheService - керує кешем
+- AIService - витягує інформацію з HTML
+- AutocompleteService - підказки
+- DuckDuckGoSearchService - HTTP запити
+
+Data Layer (Дані):
+- LiteDbContext - доступ до бази
+- CacheEntries - збережені результати
+- SearchHistory - історія пошуків
+
+2.2 Як Компоненти Залежать Один від Одного
+-------------------------------------------
+
+Index.razor
+  ↓ використовує
+ISearchService, IAutocompleteService
+  ↓ використовує
+SearchService
+  ↓ використовує
+CacheService, AIService, LiteDbContext
+  ↓ використовує
+DuckDuckGoSearchService
+
+Принцип: UI не знає про деталі реалізації, тільки про інтерфейси.
+
+========================================
+3. ЯК ПРАЦЮЄ ПОШУК (ПЕРШИЙ РАЗ)
+========================================
+
+3.1 Користувач Вводить Текст
+-----------------------------
+
+Що відбувається:
+1. Кожна буква викликає OnInputChanged
+2. Debounce 300ms - чекаємо поки людина закінчить друкувати
+3. Після паузи викликається autocomplete
+4. Показуються підказки з попередніх пошуків
+
+Натискання Search:
+1. Ставиться isLoading = true (крутиться spinner)
+2. Очищаються старі результати
+3. Викликається SearchService.SearchAsync
+4. Чекаємо відповіді
+
+3.2 Нормалізація Запиту
+------------------------
+
+Що робить QueryNormalizer.Normalize:
+1. Trim - прибирає пробіли з країв
+2. ToLowerInvariant - все в lowercase
+3. Замінює подвійні пробіли на одинарні
+
+Приклад:
+"Elon Musk" → "elon musk"
+"elon  MUSK" → "elon musk"
+"  Elon Musk  " → "elon musk"
+
+Чому важливо:
+Щоб "Elon Musk" і "elon musk" знайшли той самий результат в кеші.
+
+3.3 Перевірка Кешу
+-------------------
+
+SearchService → CacheService.GetCachedAsync
+↓
+Шукає в LiteDB по NormalizedQuery
+↓
+Якщо знайдено → повертає результат одразу
+Якщо НЕ знайдено → йде до пошуку в інтернеті
+
+При першому пошуку кеш порожній, тому:
+- Logger пише "Cache miss"
+- Переходимо до веб-пошуку
+
+3.4 Пошук в Інтернеті
+----------------------
+
+Крок 1: Будуємо URL
+https://html.duckduckgo.com/html/?q=elon+musk
+
+Крок 2: HTTP GET запит
+HttpClient.GetStringAsync отримує HTML сторінку
+
+Крок 3: Парсинг HTML
+HtmlAgilityPack шукає блоки результатів:
+- XPath: //div[contains(@class, 'result')]
+- Витягує title, URL, snippet з кожного блоку
+
+Крок 4: Збираємо в List
+List<WebSearchResult> з усіма знайденими результатами
+
+3.5 Витягування Інформації
+---------------------------
+
+AIService отримує список результатів.
+
+Якщо список порожній:
+- Повертає "No information found"
+
+Якщо є результати:
+1. Склеює всі snippets в один текст
+2. ExtractCompany - шукає компанію через regex:
+   Паттерни: "CEO at Company", "works at Company"
+3. ExtractRole - шукає роль через regex:
+   Паттерни: "is a CEO", "serves as Director"
+4. KeyThings - перші 5 snippets
+5. Sources - всі результати як посилання
+
+Результат: PersonBrief з усією інформацією
+
+3.6 Збереження в Кеш
+---------------------
+
+SearchService запускає два фонових завдання:
+
+Завдання 1: Зберегти в кеш
+CacheService.SaveAsync створює CacheEntry і пише в LiteDB
+
+Завдання 2: Зберегти в історію
+SearchHistoryEntry для autocomplete
+
+Fire-and-forget:
+Ці завдання йдуть у фоні, не блокують відповідь користувачу.
+Якщо падуть - логуються але не крешать застосунок.
+
+3.7 Показ Результату
+---------------------
+
+SearchService повертає (PersonBrief, false)
+false = не з кешу
+
+Index.razor:
+1. Отримує результат
+2. Ставить currentResult, isFromCache, isLoading
+3. Викликає StateHasChanged
+4. Blazor рендерить PersonaBriefCard
+
+PersonaBriefCard показує:
+- Ім'я як заголовок
+- Компанію і роль
+- 5 ключових фактів
+- Минулі ролі
+- Посилання на джерела
+
+========================================
+4. ЯК ПРАЦЮЄ ПОШУК (З КЕШУ)
+========================================
+
+Користувач вводить те саме ім'я знову.
+
+QueryNormalizer → той самий "elon musk"
+↓
+CacheService.GetCachedAsync → знаходить в базі!
+↓
+Повертає PersonBrief одразу
+↓
+SearchService логує "Cache HIT"
+↓
+Пропускає весь веб-пошук
+↓
+Повертає (PersonBrief, true)
+true = з кешу
+
+Index.razor показує результат з зеленим бейджем "From Cache".
+
+Швидкість:
+Тільки один запит до бази замість:
+- HTTP запит
+- Парсинг HTML
+- Regex обробка
+
+========================================
+5. ЯК ПРАЦЮЄ AUTOCOMPLETE
+========================================
+
+Користувач починає друкувати "el".
+
+OnInputChanged:
+1. Перевіряє чи >= 2 символи
+2. Якщо < 2 → не показує підказки
+3. Якщо >= 2 → запускає debounce timer 300ms
+
+Після 300ms:
+AutocompleteService.GetSuggestionsAsync
+↓
+Нормалізує "el" → "el"
+↓
+Шукає в SearchHistory: WHERE NormalizedQuery LIKE 'el%'
+↓
+Сортує по даті (нові спочатку)
+↓
+Бере 10 унікальних результатів
+↓
+Повертає List<string>
+
+Index.razor показує dropdown з підказками.
+
+Клік на підказку:
+1. Заповнює input обраним текстом
+2. Закриває dropdown
+3. Готово до пошуку
+
+========================================
+6. DEPENDENCY INJECTION І СТАРТ
+========================================
+
+Program.cs - точка входу застосунку.
+
+6.1 Реєстрація Сервісів
+------------------------
+
+builder.Services.AddRazorPages()
+- Blazor Server потребує це для _Host.cshtml
+
+builder.Services.AddServerSideBlazor()
+- Реєструє SignalR та інші Blazor Server сервіси
+
+builder.Services.AddSingleton<LiteDbContext>
+- Один екземпляр на весь час роботи
+- LiteDB thread-safe для читання
+
+builder.Services.AddScoped<сервіси>
+- Новий екземпляр на кожне підключення користувача
+- В Blazor Server = один SignalR circuit
+
+builder.Services.AddHttpClient<DuckDuckGoSearchService>
+- HttpClient з автоматичним керуванням життєвим циклом
+
+6.2 Middleware Pipeline
+------------------------
+
+app.UseHttpsRedirection() - редірект на HTTPS
+app.UseStaticFiles() - файли з wwwroot
+app.UseRouting() - маршрутизація
+app.MapBlazorHub() - SignalR endpoint
+app.MapFallbackToPage("/_Host") - fallback на головну
+
+6.3 Startup Checks
+------------------
+
+При старті:
+1. Отримує LiteDbContext з DI
+2. Рахує записи в CacheEntries і SearchHistory
+3. Логує статистику
+4. Перевіряє чи база працює
+
+Якщо помилка - логує але не зупиняє запуск.
+
+========================================
+7. ВАЖЛИВІ ТЕХНІЧНІ ДЕТАЛІ
+========================================
+
+7.1 Нормалізація Запитів
+-------------------------
+
+ToLowerInvariant замість ToLower:
+- ToLower залежить від локалі
+- В турецькій мові İ і i різні літери
+- ToLowerInvariant однаковий скрізь
+
+Важливість:
+Без нормалізації "Elon Musk" і "elon musk" були б різні записи в кеші.
+
+7.2 Унікальний Індекс
+----------------------
+
+LiteDB має unique index на NormalizedQuery.
+
+Що це дає:
+1. Запобігає дублікатам
+2. Швидкий пошук O(log n) замість O(n)
+3. Два одночасні запити на збереження - один успішний, інший fail
+
+EnsureIndex можна викликати багато разів безпечно.
+
+7.3 Fire-and-Forget Tasks
+--------------------------
+
+Pattern: _ = Task.Run(async () => { ... })
+
+Підкреслення = ігноруємо результат.
+
+Використовується для:
+- Збереження в кеш
+- Збереження в історію
+- Оновлення LastAccessedAt
+
+Чому:
+Користувач отримує результат одразу.
+Якщо save fail - логується але не блокує.
+
+7.4 HTML Селектори (Крихкі!)
+-----------------------------
+
+DuckDuckGo може змінити HTML структуру.
+
+XPath селектори hardcoded:
+- //div[contains(@class, 'result')]
+- .//a[@class='result__a']
+- .//a[@class='result__snippet']
+
+Якщо DuckDuckGo редизайн:
+Селектори зламаються, треба вручну оновлювати.
+
+7.5 Regex Обмеження
+-------------------
+
+ExtractCompany і ExtractRole використовують regex.
+
+Працює:
+- "CEO at Tesla" → Tesla
+- "works at Microsoft" → Microsoft
+
+Не працює:
+- Незвичні формати
+- "research division" може витягнутись як компанія
+
+False positives можливі.
+
+Краще було б NLP бібліотека, але складніше.
+
+7.6 Thread Safety LiteDB
+-------------------------
+
+Читання:
+- Thread-safe, багато потоків одночасно можуть читати
+
+Запис:
+- Exclusive lock на файл
+- Один пише, інші чекають
+
+Fire-and-forget saves:
+Можуть overlap але LiteDB керує цим внутрішньо.
+
+7.7 Blazor Lifecycle
+--------------------
+
+Index.razor implements IDisposable:
+- Dispose викликається коли компонент знищується
+- debounceTimer?.Dispose() очищає ресурси
+
+StateHasChanged потрібен:
+- Після async операцій
+- Blazor не auto-detect зміни після Task.Run
+- Треба явно сказати "перерендери"
+
+InvokeAsync:
+- Timer callback виконується на thread pool
+- InvokeAsync переносить на Blazor context
+- Безпечний доступ до стану компонента
+
+========================================
+8. ВІДОМІ ПРОБЛЕМИ
+========================================
+
+8.1 Rate Limiting DuckDuckGo
+-----------------------------
+
+Якщо багато запитів швидко:
+- DuckDuckGo може rate limit
+- Немає retry logic
+- Користувач бачить "No information found"
+
+8.2 HTML Parsing Крихкий
+-------------------------
+
+DuckDuckGo змінить layout:
+- Селектори зламаються
+- Треба вручну фіксити
+- Немає автоматичного виявлення
+
+8.3 Regex Не Завжди Точний
+---------------------------
+
+Company і Role часто "information not available".
+Навіть коли інфа є в snippets.
+Regex не розуміє контекст.
+
+8.4 LiteDB Росте Безмежно
+--------------------------
+
+Немає TTL, немає видалення старих записів.
+База росте, файл збільшується.
+Треба вручну чистити або додати TTL.
+
+8.5 Немає Аутентифікації
+-------------------------
+
+Будь-хто може шукати.
+Немає rate limiting per user.
+Для production треба додати auth.
+
+8.6 Мінімальна Обробка Помилок
+-------------------------------
+
+Generic "Search failed" не дає контексту.
+Користувач не знає що сталось.
+
+8.7 Blazor Server WebSocket
+----------------------------
+
+Якщо firewall блокує WebSocket:
+- Застосунок не працює
+- SignalR може fallback на long polling але повільніше
+
+========================================
+9. ЯК РОЗШИРИТИ
+========================================
+
+9.1 Додати TTL для Кешу
+------------------------
+
+1. ExpiresAtUtc field в CacheEntry
+2. GetCachedAsync перевіряє чи expired
+3. Background job чистить старі записи
+
+9.2 Кілька Search Engines
+--------------------------
+
+1. IWebSearchService interface
+2. Implementations: DuckDuckGo, Bing, Google
+3. AIService пробує по черзі
+4. Fallback якщо один fail
+
+9.3 AI Summarization
+--------------------
+
+Якщо є API key:
+1. Замінити regex на GPT call
+2. Prompt engineering для витягу інфи
+3. IAIService interface той самий
+
+9.4 Metrics і Monitoring
+-------------------------
+
+1. Application Insights або Prometheus
+2. Counter для cache hits/misses
+3. Histogram для latency
+4. Dashboard для візуалізації
+
+9.5 Export Функціонал
+----------------------
+
+1. Download button в PersonaBriefCard
+2. PDF через QuestPDF
+3. JSON serialization
+4. Markdown format
+
+9.6 Admin Panel
+---------------
+
+1. Нова Blazor page /admin
+2. Auth required
+3. Показує статистику кешу
+4. Дії: clear cache, view trends
+
+========================================
+10. СТРУКТУРА ФАЙЛІВ
+========================================
+
+PersonaBrief/
+│
+├── Configuration/
+│   └── OpenAISettings.cs         # Налаштування (legacy назва)
+│
+├── Data/
+│   ├── Models/
+│   │   ├── CacheEntry.cs         # Entity для кешу
+│   │   └── SearchHistoryEntry.cs # Entity для історії
+│   └── AppDbContext.cs           # LiteDB context
+│
+├── Models/
+│   ├── PersonBrief.cs            # Domain model особи
+│   ├── SourceItem.cs             # Посилання на джерело
+│   └── SearchState.cs            # Enum (не використовується)
+│
+├── Services/
+│   ├── Helpers/
+│   │   ├── QueryNormalizer.cs   # Нормалізація запитів
+│   │   └── AIResponseMapper.cs  # Legacy (не використовується)
+│   │
+│   ├── Interfaces/
+│   │   ├── ICacheService.cs
+│   │   ├── IAIService.cs
+│   │   ├── ISearchService.cs
+│   │   └── IAutocompleteService.cs
+│   │
+│   └── Implementation/
+│       ├── CacheService.cs
+│       ├── AIService.cs
+│       ├── SearchService.cs
+│       ├── AutocompleteService.cs
+│       └── DuckDuckGoSearchService.cs
+│
+├── Pages/
+│   ├── _Host.cshtml              # Entry point
+│   └── Index.razor               # Головна сторінка
+│
+├── Components/
+│   └── PersonaBriefCard.razor    # Показ результатів
+│
+├── wwwroot/
+│   └── css/
+│       └── site.css              # Стилі
+│
+├── Program.cs                    # Точка входу, DI setup
+├── App.razor                     # Blazor router
+├── _Imports.razor                # Global usings
+├── appsettings.json              # Конфігурація
+└── README.md                     # Інструкції
+
+========================================
+11. ЯК РОЗРОБЛЯТИ
+========================================
+
+11.1 Початок Роботи
+-------------------
+
+1. Клонувати репозиторій
+2. Відкрити PersonaBrief.sln в Visual Studio 2022
+3. Проект на .NET 8
+
+11.2 NuGet Пакети
+-----------------
+
+Автоматично встановляться:
+- LiteDB 5.0.21 (база)
+- HtmlAgilityPack 1.11.61 (парсинг)
+
+11.3 Запуск
+-----------
+
+F5 → застосунок стартує
+- Kestrel запускається
+- LiteDB створює personabrief.db
+- Браузер відкриває https://localhost:7008
+
+11.4 Console Output
+-------------------
+
+Логи показують:
+- Кількість записів в кеші
+- Кількість записів в історії
+- Повідомлення для кожного пошуку
+
+11.5 База Даних
+---------------
+
+personabrief.db можна відкрити в LiteDB Studio.
+
+Collections:
+- cache (результати)
+- history (історія)
+
+11.6 Hot Reload
+---------------
+
+Редагуй .razor або .cs → зміни застосуються автоматично.
+
+Деякі зміни потребують rebuild:
+- Зміни в моделях даних
+- Зміни в DI registration
+
+11.7 Debugging
+--------------
+
+1. Поставити breakpoint в сервісі
+2. F5 для attach debugger
+3. Інспектувати змінні, step through code
+
+11.8 Очистити Кеш
+-----------------
+
+Видалити personabrief.db → restart → нова порожня база.
+
+11.9 Тестування
+---------------
+
+Scraping:
+- Шукати відомих людей: "Elon Musk", "Bill Gates"
+- Гарантовано є результати
+
+Cache:
+- Шукати двічі → другий раз instant з badge "From Cache"
+
+Autocomplete:
+- Пошукати "Test Person" → набрати "Te" → має показати підказку
+
+========================================
+12. DEPLOYMENT
+========================================
+
+12.1 Production HTTPS
+---------------------
+
+Потрібен валідний сертифікат:
+- Let's Encrypt (безкоштовний)
+- Corporate CA
+
+12.2 Connection String
+----------------------
+
+Environment variable:
+CONNECTIONSTRINGS__DEFAULTCONNECTION
+перевизначає appsettings.json
+
+Приклад:
+"Filename=/var/data/personabrief.db;Connection=shared"
+
+12.3 Logging
+------------
+
+Production:
+- Application Insights
+- Serilog з file sink
+- Прибрати Console logging
+
+12.4 Static Files
+-----------------
+
+wwwroot може serve-тись з CDN.
+
+12.5 Health Checks
+------------------
+
+Додати endpoint:
+- Ping database
+- Verify DuckDuckGo accessible
+
+12.6 Scalability
+----------------
+
+LiteDB не для high load.
+
+Альтернативи:
+- SQL Server
+- PostgreSQL
+- MongoDB
+- Redis для кешу
+
+12.7 Rate Limiting
+------------------
+
+Додати middleware:
+- Per-IP limiting
+- Per-user limiting (якщо є auth)
+
+12.8 Monitoring
+---------------
+
+APM tool:
+- Request latency
+- Error rates
+- Cache hit ratio
+
+12.9 Backup
+-----------
+
+Щоденний backup personabrief.db.
+Retention policy.
+
+12.10 Updates
+-------------
+
+Blazor Server users disconnect під час deploy.
+
+Стратегії:
+- Maintenance window
+- Blue-green deployment
+- Load balancer
+
+========================================
+13. TROUBLESHOOTING
+========================================
+
+13.1 "No Information Found" Завжди
+-----------------------------------
+
+Перевірити:
+1. DuckDuckGo доступний? Відкрити вручну в браузері
+2. HTML структура змінилась? Inspect page source
+3. XPath селектори правильні?
+
+13.2 Порожній KeyThings
+------------------------
+
+Regex patterns не match snippets format.
+Логувати snippet content, налаштувати patterns.
+
+13.3 Cache Не Працює
+---------------------
+
+Перевірити:
+1. personabrief.db існує?
+2. Логи показують "Cached result"?
+3. Unique index не викликає exceptions?
+
+Спробувати:
+Видалити .db файл, restart.
+
+13.4 Autocomplete Не Показується
+---------------------------------
+
+Перевірити:
+1. Мінімум 2 символи введено?
+2. Console logs для suggestions count?
+3. SearchHistory populated?
+
+13.5 UI Не Оновлюється
+-----------------------
+
+StateHasChanged missing або not called on proper context.
+Verify InvokeAsync used для async callbacks.
+Browser console для JS errors.
+
+13.6 Висока Пам'ять
+-------------------
+
+LiteDB база росте.
+Implement cleanup для старих entries.
+Monitor file size.
+
+13.7 Повільний Пошук
+---------------------
+
+DuckDuckGo response time варіює.
+Network latency або rate limiting.
+Add timeout config для HttpClient.
+
+13.8 Connection Refused
+-----------------------
+
+Port 7008 або 5097 зайнятий іншим процесом.
+Change ports в launchSettings.json.
+
+13.9 SignalR Disconnect
+-----------------------
+
+WebSocket нестабільний.
+Browser compatibility або network infrastructure.
+Configure long polling fallback.
+
+========================================
+14. ВИСНОВОК
+========================================
+
+PersonaBrief - простий web scraping застосунок.
+
+Переваги:
+- DuckDuckGo замість платних APIs
+- LiteDB замість складних баз
+- Blazor Server для швидкої розробки
+
+Trade-offs:
+- Scraping крихкий → accepted для zero cost
+- Regex extraction → accepted для простоти
+- Single file DB → accepted для легкого deploy
+
+Код підтримуваний:
+- Чіткі шари
+- Data ізольований
+- Business logic в services
+- UI в components
+
+Підходить для:
+- Prototype
+- Demo
+- Internal tool
+
+Production:
+Треба додати:
+- Proper error handling
+- Monitoring
+- Scalability improvements
+- Authentication
+- Rate limiting
+
+Додаткове читання:
+- LiteDB: https://www.litedb.org/
+- HtmlAgilityPack docs
+- Blazor Server: https://learn.microsoft.com/aspnet/core/blazor/
+
+КІНЕЦЬ ДОКУМЕНТАЦІЇ
